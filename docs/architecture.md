@@ -1,13 +1,13 @@
-# Architecture proposal
+# Cloud-only prototype and proposed hybrid placement
 
-Phase 1 contains a build and native compatibility tests only. The following
-design is pending review. No Spark API change has been made.
+The plugin targets the experimental Spark fetch API in the companion checkout.
+Hybrid placement remains a design proposal.
 
 ## Responsibility boundary
 
 Spark retains SortShuffleManager, writer selection, stage recovery, task metrics,
-serialization, aggregation and ordering. The plugin will own storage paths,
-Hadoop FileSystem I/O, attempt-scoped publication and cleanup. Executors will
+serialization, aggregation and ordering. The plugin owns storage paths,
+Hadoop FileSystem I/O, attempt-scoped publication and cleanup. Executors
 access shared storage directly. No shuffle service or custom manager is planned.
 
 ## Write and commit
@@ -25,27 +25,25 @@ and task cleanup idempotent, including failures before commit. Clean abandoned
 objects within the run namespace. Driver loss needs a separate expiry policy.
 Intermediate native spills may still use executor disk.
 
-## Proposed Spark read abstraction
+## External retrieval
 
-Start with ordinary blocking shuffles. Trace each selected block from
-MapOutputTracker through the native reader. Resolve its storage before Spark
-classifies it as executor-local, host-local or network-remote. A cloud block
-can be produced by the very executor that now needs to fetch it.
+ShuffleExecutorComponents optionally creates a shared ShuffleBlockFetcher.
+Spark routes ordinary blocks through the remote queue even when the producer
+is local. Spark owns request scheduling, callbacks, result accounting and
+cancellation. Batch reads are disabled for external blocks. The plugin uses
+four I/O workers and sequential block reads per request. A success callback
+hands off fully materialized bytes. Spark retains a reference for its consumer.
 
-Investigate an optional retrieval interface on ShuffleExecutorComponents with
-a default native path. Spark should retain request budgets, cancellation,
-metrics, failure attribution and downstream record processing. A backend should
-receive block identity and return bounded bytes with explicit ownership and
-close semantics. Decide whether a stream or an asynchronous buffer contract
-preserves those guarantees before proposing an API. A whole-iterator override
-would also move scheduling into the plugin, so evaluate it against that cost.
+The plugin reads two adjacent offsets and charges the exact range length
+against the request memory allowance or reserves it from the executor disk
+budget before writing. A deferred request retries admission after 25 ms.
+The last buffer release closes the file stream, deletes the file and unregisters
+it. A failed delete keeps the reservation until a successful cleanup retry.
+A persistent delete failure can strand capacity until executor shutdown.
 
-For cloud-only reads, resolve paths from registered attempt IDs. Read adjacent
-index offsets, validate bounds and limit the data stream to that range. Estimated
-MapStatus sizes cannot define byte boundaries. Preserve stream wrapping exactly
-once. Report missing or corrupt output with its producer, map ID, logical map
-index, shuffle and reduce IDs. Distinguish cancellation and credentials errors
-from data loss.
+Checksums are recorded in the index after the offsets. Storage-specific
+checksum diagnosis is not implemented. External reads skip producer diagnosis.
+Local file testing does not establish object-store correctness.
 
 ## Proposed per-block placement
 

@@ -43,3 +43,16 @@ contract test and local native reduceByKey test passed. Four input partitions
 produced three keys across seven reducers. The package task succeeded.
 The integration JVM needed module opens for Spark serialization. No plugin
 I/O, Maven artifact resolution for Spark, or object storage was tested.
+
+## 2026-12-30 — Option B implementation
+
+Spark base 8e698b66b78 targets JDK 21. The experimental executor fetcher
+returns cancellation handles and accepts Spark's listener, download manager
+and request memory allowance. No custom manager or placement extension is used.
+The default 2 GiB executor staging limit is a design choice, not a measured optimum.
+
+Local Spark tests exercised aggregation and consecutive repartition stages
+with native, memory-backed and disk-backed reads. An 8-byte test budget
+exercised contention, cancellation and reclamation. Separate tests covered
+failed deletion, partial writes, rejected registration and oversized blocks.
+These tests do not measure throughput or validate S3, speculation or executor loss.
