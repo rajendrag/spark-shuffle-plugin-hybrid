@@ -4,7 +4,7 @@ This project aims to let Spark executors write and read shuffle output directly
 through Hadoop FileSystem, initially S3A, without dedicated shuffle servers.
 The design retains Spark's native shuffle manager.
 
-The cloud-only prototype requires the matching Spark Core and network shuffle
+The hybrid prototype requires the matching Spark Core and network shuffle
 changes on local branch `codex/shuffle-block-fetcher`. Stock Spark does not yet
 expose this API. Put the plugin JAR on both driver and executor classpaths.
 
@@ -15,6 +15,13 @@ spark.shuffle.sort.io.plugin.class=org.apache.spark.shuffle.cloud.CloudShuffleDa
 spark.shuffle.cloud.storage.uri=file:///tmp/cloud-shuffle/
 spark.shuffle.cloud.maxLocalFetchDiskUsage=2g
 ```
+
+By default all partitions use shared storage. Set
+`spark.shuffle.cloud.firstExternalPartition=2` to keep partitions 0 and 1 on
+local disk and write partitions 2 onward to shared storage. Zero selects all
+shared, and a value at least as large as the partition count selects all local.
+This is a fixed boundary for testing hybrid placement. It does not monitor disk usage.
+The fetch disk limit applies separately to temporary downloads.
 
 Use file storage only for local tests. Every executor and the driver must see the
 same namespace. Each run owns a generated child directory. Cleanup targets only

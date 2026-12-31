@@ -56,3 +56,13 @@ with native, memory-backed and disk-backed reads. An 8-byte test budget
 exercised contention, cancellation and reclamation. Separate tests covered
 failed deletion, partial writes, rejected registration and oversized blocks.
 These tests do not measure throughput or validate S3, speculation or executor loss.
+
+## Hybrid routing
+
+Local tests passed for native, cloud-only, and explicit all-local, mixed and
+all-shared boundaries with memory and disk staging. Spark tests exercised
+attempt replacement and direct and broadcast status transfer.
+
+A fixed boundary tests routing independently of a disk-pressure policy.
+Whether an adaptive boundary improves throughput remains unmeasured.
+S3A, speculation and executor loss still need distributed validation.

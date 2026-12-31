@@ -2,6 +2,7 @@ package org.apache.spark.shuffle.cloud
 
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.Optional
 import java.util.concurrent.{Future, ScheduledThreadPoolExecutor, TimeUnit}
 
 import scala.util.Using
@@ -12,6 +13,7 @@ import org.apache.spark.network.buffer.{ManagedBuffer, NioManagedBuffer}
 import org.apache.spark.network.netty.SparkTransportConf
 import org.apache.spark.network.shuffle.{BlockFetchingListener, DownloadFileManager}
 import org.apache.spark.shuffle.api.{ShuffleBlockFetcher, ShuffleFetchHandle}
+import org.apache.spark.shuffle.api.metadata.BinaryMapOutputMetadata
 import org.apache.spark.storage.{BlockId, ShuffleBlockId}
 
 private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: ShuffleStore)
@@ -25,6 +27,17 @@ private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: Shuf
     thread
   })
   pool.setRemoveOnCancelPolicy(true)
+
+  private val hybrid = conf.contains(HybridMetadata.key)
+
+  override def shouldFetchBlock(
+      shuffleId: Int,
+      mapId: Long,
+      reduceId: Int,
+      metadata: Optional[BinaryMapOutputMetadata]): Boolean = {
+    if (!hybrid && !metadata.isPresent) true
+    else reduceId >= HybridMetadata.firstExternal(metadata)
+  }
 
   override def close(): Unit = pool.shutdownNow()
 

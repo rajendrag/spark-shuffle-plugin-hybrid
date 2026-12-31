@@ -8,11 +8,14 @@ class NativeShuffleSuite extends AnyFunSuite {
     baseline(None)
   }
 
-  for (threshold <- Seq("1m", "1b")) {
-    test(s"external shuffle with a $threshold memory threshold") {
+  for {
+    threshold <- Seq("1m", "1b")
+    boundary <- Seq(None, Some(0), Some(2), Some(100))
+  } {
+    test(s"shuffle with $threshold memory threshold and boundary $boundary") {
       val dir = java.nio.file.Files.createTempDirectory("cloud-shuffle-test")
       try {
-        baseline(Some(dir.toUri.toString -> threshold))
+        baseline(Some(dir.toUri.toString -> threshold), boundary)
         scala.util.Using.resource(java.nio.file.Files.list(dir)) { files =>
           assert(files.count() == 0)
         }
@@ -22,7 +25,9 @@ class NativeShuffleSuite extends AnyFunSuite {
     }
   }
 
-  private def baseline(external: Option[(String, String)]): Unit = {
+  private def baseline(
+      external: Option[(String, String)],
+      boundary: Option[Int] = None): Unit = {
     val conf = new SparkConf(false)
       .setMaster("local[2]")
       .setAppName("cloud-shuffle-baseline")
@@ -38,6 +43,7 @@ class NativeShuffleSuite extends AnyFunSuite {
         .set("spark.shuffle.cloud.maxLocalFetchDiskUsage", "1k")
         .set("spark.network.maxRemoteBlockSizeFetchToMem", threshold)
     }
+    boundary.foreach(n => conf.set("spark.shuffle.cloud.firstExternalPartition", n.toString))
     val sc = new SparkContext(conf)
     try {
       val totals = sc.parallelize(1 to 12, 4).map(i => (i % 3, i)).reduceByKey(_ + _, 7)
@@ -48,8 +54,14 @@ class NativeShuffleSuite extends AnyFunSuite {
       assert(repartitioned.collect().sorted.toSeq == (1 to 100))
       external.foreach { case (uri, _) =>
         val root = java.nio.file.Paths.get(java.net.URI.create(uri))
-        scala.util.Using.resource(java.nio.file.Files.walk(root)) { paths =>
-          assert(paths.anyMatch(_.toString.endsWith(".index")))
+        if (!boundary.contains(100)) {
+          scala.util.Using.resource(java.nio.file.Files.walk(root)) { paths =>
+            assert(paths.anyMatch(_.toString.endsWith(".index")))
+          }
+        } else {
+          scala.util.Using.resource(java.nio.file.Files.list(root)) { paths =>
+            assert(!paths.findAny().isPresent)
+          }
         }
       }
     } finally {

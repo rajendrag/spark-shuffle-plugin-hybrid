@@ -10,12 +10,16 @@ import org.apache.spark.{SparkConf, TaskContext}
 import org.apache.spark.deploy.SparkHadoopUtil
 import org.apache.spark.shuffle.api._
 import org.apache.spark.shuffle.api.metadata.MapOutputCommitMessage
+import org.apache.spark.shuffle.sort.io.LocalDiskShuffleExecutorComponents
 
 final class CloudShuffleDataIO(conf: SparkConf) extends ShuffleDataIO {
   require(!conf.getBoolean("spark.shuffle.useOldFetchProtocol", false),
     "External shuffle requires attempt-specific map IDs")
   require(!conf.getBoolean("spark.shuffle.push.enabled", false),
     "External shuffle does not support push-based shuffle")
+
+  private val boundary = conf.getOption(HybridMetadata.key).map(_.toInt)
+  require(boundary.forall(_ >= 0), s"${HybridMetadata.key} must be non-negative")
 
   override def driver(): ShuffleDriverComponents = new ShuffleDriverComponents {
     private val run = UUID.randomUUID().toString
@@ -32,18 +36,28 @@ final class CloudShuffleDataIO(conf: SparkConf) extends ShuffleDataIO {
 
   override def executor(): ShuffleExecutorComponents = new ShuffleExecutorComponents {
     private var store: ShuffleStore = _
+    private val local = boundary.filter(_ > 0).map(_ => new LocalDiskShuffleExecutorComponents(conf))
 
     override def initializeExecutor(
         appId: String, execId: String, configs: JMap[String, String]): Unit = {
       store = new ShuffleStore(conf, configs.get("run"))
+      local.foreach(_.initializeExecutor(appId, execId, configs))
     }
 
     override def createShuffleBlockFetcher(): Optional[ShuffleBlockFetcher] =
       Optional.of(new CloudShuffleBlockFetcher(conf, store))
 
     override def createMapOutputWriter(
-        shuffleId: Int, mapId: Long, partitions: Int): ShuffleMapOutputWriter =
-      new CloudMapWriter(store, shuffleId, mapId, partitions)
+        shuffleId: Int, mapId: Long, partitions: Int): ShuffleMapOutputWriter = {
+      def cloud = new CloudMapWriter(store, shuffleId, mapId, partitions)
+      boundary match {
+        case None => cloud
+        case Some(value) =>
+          val first = math.min(value, partitions)
+          val native = local.map(_.createMapOutputWriter(shuffleId, mapId, partitions))
+          new HybridMapWriter(first, native, Option.when(first < partitions)(cloud))
+      }
+    }
   }
 }
 
