@@ -5,7 +5,7 @@ through Hadoop FileSystem, initially S3A, without dedicated shuffle servers.
 The design retains Spark's native shuffle manager.
 
 The hybrid prototype requires the matching Spark Core and network shuffle
-changes on local branch `codex/shuffle-block-fetcher`. Stock Spark does not yet
+changes on local branch `shuffle-block-fetcher`. Stock Spark does not yet
 expose this API. Put the plugin JAR on both driver and executor classpaths.
 
 ## Local configuration
