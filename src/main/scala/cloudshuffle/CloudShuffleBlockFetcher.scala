@@ -8,13 +8,14 @@ import java.util.concurrent.{Future, ScheduledThreadPoolExecutor, TimeUnit}
 import scala.util.Using
 import scala.util.control.NonFatal
 
+import org.apache.hadoop.fs.Path
 import org.apache.spark.SparkConf
 import org.apache.spark.network.buffer.{ManagedBuffer, NioManagedBuffer}
 import org.apache.spark.network.netty.SparkTransportConf
 import org.apache.spark.network.shuffle.{BlockFetchingListener, DownloadFileManager}
 import org.apache.spark.shuffle.api.{ShuffleBlockFetcher, ShuffleFetchHandle}
 import org.apache.spark.shuffle.api.metadata.BinaryMapOutputMetadata
-import org.apache.spark.storage.{BlockId, ShuffleBlockId}
+import org.apache.spark.storage.{BlockId, ShuffleBlockBatchId, ShuffleBlockId}
 
 private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: ShuffleStore)
     extends ShuffleBlockFetcher {
@@ -60,7 +61,7 @@ private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: Shuf
     private var work: Future[_] = _
     private var position = 0
     private var waitingSince = 0L
-    private var range: Option[(ShuffleBlockId, Long, Long)] = None
+    private var range: Option[(Path, Long, Long)] = None
 
     def submit(delayMs: Long): Unit = synchronized {
       if (!cancelled) work = pool.schedule(this, delayMs, TimeUnit.MILLISECONDS)
@@ -76,17 +77,17 @@ private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: Shuf
         while (!cancelled && position < ids.length) {
           val id = ids(position)
           if (range.isEmpty) range = Some(resolve(id))
-          val (block, start, length) = range.get
+          val (path, start, length) = range.get
           val buffer = if (length <= memory && length < Int.MaxValue - 8L) {
             memory -= length
             val bytes = new Array[Byte](length.toInt)
-            Using.resource(store.fs.open(store.data(block.shuffleId, block.mapId))) { in =>
+            Using.resource(store.fs.open(path)) { in =>
               in.readFully(start, bytes)
             }
             new NioManagedBuffer(ByteBuffer.wrap(bytes))
           } else if (disk.tryReserve(length)) {
             disk.stage(length, manager, transport) { channel =>
-              Using.resource(store.fs.open(store.data(block.shuffleId, block.mapId))) { in =>
+              Using.resource(store.fs.open(path)) { in =>
                 in.seek(start)
                 val bytes = new Array[Byte](math.min(65536L, length).toInt)
                 var left = length
@@ -132,15 +133,20 @@ private[cloud] final class CloudShuffleBlockFetcher(conf: SparkConf, store: Shuf
     }
   }
 
-  private def resolve(id: String): (ShuffleBlockId, Long, Long) = BlockId(id) match {
-    case block: ShuffleBlockId =>
-      Using.resource(store.fs.open(store.index(block.shuffleId, block.mapId))) { in =>
-        in.seek(block.reduceId.toLong * 8)
-        val start = in.readLong()
-        val end = in.readLong()
-        if (start < 0 || end <= start) throw new IOException(s"Invalid offsets for $id")
-        (block, start, end - start)
-      }
-    case _ => throw new IOException(s"Unsupported shuffle block $id")
+  private def resolve(id: String): (Path, Long, Long) = {
+    val (shuffleId, mapId, first, until) = BlockId(id) match {
+      case ShuffleBlockId(shuffle, map, reduce) => (shuffle, map, reduce, reduce + 1)
+      case ShuffleBlockBatchId(shuffle, map, start, end) => (shuffle, map, start, end)
+      case _ => throw new IOException(s"Unsupported shuffle block $id")
+    }
+    if (first < 0 || until <= first) throw new IOException(s"Invalid partition range for $id")
+    Using.resource(store.fs.open(store.index(shuffleId, mapId))) { in =>
+      in.seek(first.toLong * 8)
+      val start = in.readLong()
+      if (until != first + 1) in.seek(until.toLong * 8)
+      val end = in.readLong()
+      if (start < 0 || end <= start) throw new IOException(s"Invalid offsets for $id")
+      (store.data(shuffleId, mapId), start, end - start)
+    }
   }
 }

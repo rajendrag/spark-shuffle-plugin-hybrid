@@ -97,6 +97,50 @@ class FetchDiskSuite extends AnyFunSuite {
     assert(disk.reserved == 0)
   }
 
+  test("batch fetch uses exclusive offsets, preserves the ID and charges the full range") {
+    val dir = Files.createTempDirectory("fetch-batch")
+    val config = new SparkConf(false)
+      .set("spark.shuffle.cloud.storage.uri", dir.toUri.toString)
+      .set("spark.shuffle.cloud.maxLocalFetchDiskUsage", "8b")
+    val store = new ShuffleStore(config, UUID.randomUUID().toString)
+    val fetcher = new CloudShuffleBlockFetcher(config, store)
+    val results = new LinkedBlockingQueue[(String, Either[Throwable, ManagedBuffer])]()
+    val listener = new BlockFetchingListener {
+      override def onBlockFetchSuccess(id: String, buffer: ManagedBuffer): Unit =
+        results.add(id -> Right(buffer.retain()))
+      override def onBlockFetchFailure(id: String, error: Throwable): Unit =
+        results.add(id -> Left(error))
+    }
+    def fetch(id: String, memory: Long): Either[Throwable, ManagedBuffer] = {
+      fetcher.fetchBlocks(Array(id), listener, new FilesForTask, memory)
+      val (actual, result) = results.poll(10, TimeUnit.SECONDS)
+      assert(actual == id)
+      result
+    }
+    try {
+      Using.resource(store.fs.create(store.data(1, 2))) { out =>
+        Seq(10, 20, 30, 40).foreach(out.writeInt)
+      }
+      Using.resource(store.fs.create(store.index(1, 2))) { out =>
+        Seq(0L, 4L, 8L, 12L, 16L).foreach(out.writeLong)
+      }
+      for (memory <- Seq(8L, 0L)) {
+        val buffer = fetch("shuffle_1_2_1_3", memory).toOption.get
+        try {
+          val bytes = buffer.nioByteBuffer()
+          assert(bytes.remaining() == 8 && bytes.getInt() == 20 && bytes.getInt() == 30)
+        } finally buffer.release()
+      }
+      assert(fetch("shuffle_1_2_0_3", 0L).left.toOption.get.getMessage.contains("exceeding"))
+      assert(fetch("shuffle_1_2_2_2", 8L).isLeft)
+      assert(results.isEmpty)
+    } finally {
+      fetcher.close()
+      store.fs.delete(store.root, true)
+      Files.delete(dir)
+    }
+  }
+
   test("concurrent requests share a disk cap and a cancelled waiter cannot consume it") {
     val dir = Files.createTempDirectory("fetch-requests")
     val config = new SparkConf(false)

@@ -29,11 +29,12 @@ Intermediate native spills may still use executor disk.
 ShuffleExecutorComponents optionally creates a shared ShuffleBlockFetcher.
 Spark routes plugin-selected blocks through the remote queue even when the producer
 is local. Spark owns request scheduling, callbacks, result accounting and
-cancellation. Batch reads are disabled when the fetcher is installed. The plugin uses
+cancellation. Spark batches consecutive partitions after routing when the reader
+can concatenate streams. A batch never spans a routing gap. The plugin uses
 four I/O workers and sequential block reads per request. A success callback
 hands off fully materialized bytes. Spark retains a reference for its consumer.
 
-The plugin reads two adjacent offsets and charges the exact range length
+The plugin reads the start and exclusive end offsets and charges the exact range length
 against the request memory allowance or reserves it from the executor disk
 budget before writing. A deferred request retries admission after 25 ms.
 The last buffer release closes the file stream, deletes the file and unregisters
